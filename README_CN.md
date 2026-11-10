@@ -87,7 +87,14 @@ Debug：
 产物：
 
 * `heap_timer.h` — 库本体
-* `build/bin/heap_timer_test` — 单元测试（默认）/ 可选 benchmark
+* `build/bin/heap_timer_test` — 单元测试（默认，也可 `./heap_timer_test test`）/ 可选 benchmark
+
+```bash
+./build/bin/heap_timer_test        # 单元测试
+./build/bin/heap_timer_test test   # 与默认相同
+```
+
+单元测试覆盖原有冒烟用例，并补充确定性边界：空堆、相同截止时间、取消与重复取消、`Update` 返回后新增/取消（本 API 无回调）、四叉堆上浮/下沉/删除后的顺序，以及移动赋值。新增用例用 `AddAt` 指定过去或未来时间点，不依赖 sleep。
 
 运行长时间 benchmark：
 

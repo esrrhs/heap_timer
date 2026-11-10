@@ -87,7 +87,14 @@ Debug:
 Artifacts:
 
 * `heap_timer.h` — the library
-* `build/bin/heap_timer_test` — unit tests (default) / optional benchmark
+* `build/bin/heap_timer_test` — unit tests (default, also `./heap_timer_test test`) / optional benchmark
+
+```bash
+./build/bin/heap_timer_test        # unit tests
+./build/bin/heap_timer_test test   # same as default
+```
+
+Unit tests cover the existing smoke cases plus deterministic boundaries: empty heap, equal deadlines, cancel and repeated cancel, add/cancel after `Update` returns (the API has no callbacks), 4-ary sift/delete ordering, and move assignment. New cases use `AddAt` with past or future time points and do not sleep.
 
 Run the long benchmark:
 
