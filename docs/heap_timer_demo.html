@@ -396,6 +396,17 @@
   .btn-demo { background: linear-gradient(135deg, #a371f7, #5b9fd4); color: #fff; width: 100%; padding: 10px; }
   .btn-reset { background: var(--panel); color: var(--muted); border: 1px solid var(--border); }
   .btn-step { background: var(--when); color: #1a1408; }
+  .step-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    font-size: 0.8rem;
+    color: var(--muted);
+    user-select: none;
+  }
+  .step-toggle input { accent-color: var(--sift); width: 16px; height: 16px; }
+  .step-toggle strong { color: var(--sift); font-weight: 600; }
   .ops-hint {
     font-size: 0.75rem;
     color: var(--muted);
@@ -567,6 +578,10 @@
         <div class="row">
           <button class="btn-reset" id="btn-reset" data-i18n="btn_reset">重置 Reset</button>
         </div>
+        <label class="step-toggle">
+          <input type="checkbox" id="chk-step-sift" checked />
+          <span data-i18n-html="step_sift_label"><strong>逐步 Sift</strong>：每次交换暂停播放</span>
+        </label>
       </div>
 
       <div class="card">
@@ -625,10 +640,12 @@
 
     AddAt(when) {
       const path = [];
+      const swaps = [];
       if (this.heap_size_ >= this.heap_.length) {
         const n = Math.max(16, Math.floor(this.heap_.length * 3 / 2) || 16);
         while (this.heap_.length < n) this.heap_.push(null);
       }
+      const start = this.heap_size_;
       const t = {
         when: when,
         id: ++this.timer_id_,
@@ -636,9 +653,9 @@
       };
       this.heap_[this.heap_size_] = t;
       this.heap_size_++;
-      this.SiftUp(t.i, path);
+      this.SiftUp(t.i, path, swaps);
       this.timer_map_.set(t.id, t);
-      return { id: t.id, when: t.when, i: t.i, path };
+      return { id: t.id, when: t.when, i: t.i, path, swaps, start };
     }
 
     Del(id) {
@@ -654,19 +671,23 @@
 
       const upPath = [];
       const downPath = [];
+      const upSwaps = [];
+      const downSwaps = [];
+      let fillFrom = -1;
       this.heap_size_--;
       if (i === this.heap_size_) {
         this.heap_[i] = null;
       } else {
         // Match C++: swap last into hole, then SiftUp(i) + SiftDown(i)
         // on the same original hole index (pass-by-value in C++).
+        fillFrom = this.heap_size_;
         this.heap_[i] = this.heap_[this.heap_size_];
         this.heap_[this.heap_size_] = null;
         this.heap_[i].i = i;
-        this.SiftUp(i, upPath);
-        this.SiftDown(i, downPath);
+        this.SiftUp(i, upPath, upSwaps);
+        this.SiftDown(i, downPath, downSwaps);
       }
-      return { ok: true, id, hole: i, upPath, downPath };
+      return { ok: true, id, hole: i, upPath, downPath, upSwaps, downSwaps, fillFrom };
     }
 
     /** Advance conceptual now and fire expired timers. Returns fired ids + paths. */
@@ -679,30 +700,39 @@
         if (t.when > this.now_) break;
 
         const downPath = [];
+        const downSwaps = [];
+        let fillFrom = -1;
         this.heap_size_--;
         if (this.heap_size_ === 0) {
           this.heap_[0] = null;
         } else {
+          fillFrom = this.heap_size_;
           this.heap_[0] = this.heap_[this.heap_size_];
           this.heap_[this.heap_size_] = null;
           this.heap_[0].i = 0;
-          this.SiftDown(0, downPath);
+          this.SiftDown(0, downPath, downSwaps);
         }
         t.i = -1;
         this.timer_map_.delete(t.id);
         fired.push(t.id);
-        events.push({ id: t.id, when: t.when, downPath: downPath.slice() });
+        events.push({
+          id: t.id, when: t.when,
+          downPath: downPath.slice(),
+          downSwaps: downSwaps.slice(),
+          fillFrom: fillFrom
+        });
       }
       return { fired, events };
     }
 
-    SiftUp(i, path) {
+    SiftUp(i, path, swaps) {
       if (path) path.push(i);
       const when = this.heap_[i].when;
       const tmp = this.heap_[i];
       while (i > 0) {
         const p = Math.floor((i - 1) / 4);
         if (when >= this.heap_[p].when) break;
+        if (swaps) swaps.push([i, p]);
         this.heap_[i] = this.heap_[p];
         this.heap_[i].i = i;
         this.heap_[p] = tmp;
@@ -712,7 +742,7 @@
       }
     }
 
-    SiftDown(i, path) {
+    SiftDown(i, path, swaps) {
       if (path) path.push(i);
       const when = this.heap_[i].when;
       const tmp = this.heap_[i];
@@ -737,6 +767,7 @@
           }
         }
         if (w >= when) break;
+        if (swaps) swaps.push([i, c]);
         this.heap_[i] = this.heap_[c];
         this.heap_[i].i = i;
         this.heap_[c] = tmp;
@@ -767,7 +798,7 @@
       title: 'HeapTimer 算法演示 · 4-ary min-heap timer',
       h1_accent: '算法演示',
       subtitle: '4-ary min-heap timer · 对应 esrrhs/heap_timer（仿 Golang 四叉堆定时器）',
-      note: '<strong>教学时间：</strong>本演示使用抽象时间单位（非真实毫秒）。 <code>Add(delay)</code> 写入 <code>when = now + delay</code>，再 <code>SiftUp</code>； <code>Update(now)</code> 在根节点 <code>when ≤ now</code> 时反复弹出根（换末尾到 0，再 <code>SiftDown</code>）； <code>Del(id)</code> 经 <code>timer_map_</code> 定位，末尾填洞后先 <code>SiftUp</code> 再 <code>SiftDown</code>。 父子：父 <code>(i−1)/4</code>，子 <code>i×4+1 .. i×4+4</code>。逻辑与 <code>heap_timer.h</code> 一致；真实代码用 <code>steady_clock</code>，且<strong>非线程安全</strong>。',
+      note: '<strong>教学时间：</strong>本演示使用抽象时间单位（非真实毫秒）。 <code>Add(delay)</code> 写入 <code>when = now + delay</code>，再 <code>SiftUp</code>； <code>Update(now)</code> 在根节点 <code>when ≤ now</code> 时反复弹出根（换末尾到 0，再 <code>SiftDown</code>）； <code>Del(id)</code> 经 <code>timer_map_</code> 定位，末尾填洞后先 <code>SiftUp</code> 再 <code>SiftDown</code>。勾选<strong>逐步 Sift</strong>可逐次播放每一次上浮/下沉交换与删除填洞。父子：父 <code>(i−1)/4</code>，子 <code>i×4+1 .. i×4+4</code>。逻辑与 <code>heap_timer.h</code> 一致；真实代码用 <code>steady_clock</code>，且<strong>非线程安全</strong>。',
       st_next_id: '下次 ID',
       st_root_when: '根 when',
       viz_array: '数组视图 heap_[]（下标 = 堆索引 i）',
@@ -825,13 +856,18 @@
       demo_delete: '删除一个中间节点，观察末尾填洞后的 SiftUp + SiftDown…',
       demo_clear: '继续 Update 清空剩余到期项…',
       demo_reinsert: '再插入若干，留下可继续探索的堆…',
-      demo_end: '演示结束。四叉堆高度约 log₄ n，比二叉更浅；可手动插入 / 推进 now / 删除继续探索。'
+      demo_end: '演示结束。四叉堆高度约 log₄ n，比二叉更浅；可手动插入 / 推进 now / 删除继续探索。',
+      step_sift_label: '<strong>逐步 Sift</strong>：每次交换暂停播放',
+      log_swap_up: '上浮交换 {n}/{total}：下标 {a} ↔ {b}',
+      log_swap_down: '下沉交换 {n}/{total}：下标 {a} ↔ {b}',
+      log_fill_hole: '末尾下标 {from} 填入洞 {hole}',
+      log_step_append: '追加到下标 {start}（尚未上浮）'
     },
     en: {
       title: 'HeapTimer Algorithm Demo · 4-ary min-heap timer',
       h1_accent: 'Algorithm Demo',
       subtitle: '4-ary min-heap timer · matches esrrhs/heap_timer (Golang-style 4-ary heap timer)',
-      note: '<strong>Teaching time:</strong> this demo uses abstract time units (not real milliseconds). <code>Add(delay)</code> writes <code>when = now + delay</code>, then <code>SiftUp</code>; <code>Update(now)</code> repeatedly pops the root while <code>when ≤ now</code> (swap last into 0, then <code>SiftDown</code>); <code>Del(id)</code> looks up <code>timer_map_</code>, fills the hole with the last entry, then <code>SiftUp</code> then <code>SiftDown</code>. Parent/children: parent <code>(i−1)/4</code>, children <code>i×4+1 .. i×4+4</code>. Logic matches <code>heap_timer.h</code>; real code uses <code>steady_clock</code> and is <strong>not thread-safe</strong>.',
+      note: '<strong>Teaching time:</strong> this demo uses abstract time units (not real milliseconds). <code>Add(delay)</code> writes <code>when = now + delay</code>, then <code>SiftUp</code>; <code>Update(now)</code> repeatedly pops the root while <code>when ≤ now</code> (swap last into 0, then <code>SiftDown</code>); <code>Del(id)</code> looks up <code>timer_map_</code>, fills the hole with the last entry, then <code>SiftUp</code> then <code>SiftDown</code>. Enable <strong>Step sift</strong> to play each SiftUp/SiftDown swap and delete hole-fill one step at a time. Parent/children: parent <code>(i−1)/4</code>, children <code>i×4+1 .. i×4+4</code>. Logic matches <code>heap_timer.h</code>; real code uses <code>steady_clock</code> and is <strong>not thread-safe</strong>.',
       st_next_id: 'next ID',
       st_root_when: 'root when',
       viz_array: 'Array view heap_[] (index = heap index i)',
@@ -889,7 +925,12 @@
       demo_delete: 'Delete a mid-heap node; watch hole fill then SiftUp + SiftDown…',
       demo_clear: 'Keep Update to clear remaining due timers…',
       demo_reinsert: 'Insert a few more, leaving a heap to explore…',
-      demo_end: 'Demo done. 4-ary height ≈ log₄ n (shallower than binary). Keep inserting / advancing now / deleting.'
+      demo_end: 'Demo done. 4-ary height ≈ log₄ n (shallower than binary). Keep inserting / advancing now / deleting.',
+      step_sift_label: '<strong>Step sift</strong>: pause on every swap',
+      log_swap_up: 'sift↑ swap {n}/{total}: idx {a} ↔ {b}',
+      log_swap_down: 'sift↓ swap {n}/{total}: idx {a} ↔ {b}',
+      log_fill_hole: 'fill hole {hole} from last idx {from}',
+      log_step_append: 'append at idx {start} (before SiftUp)'
     }
   };
 
@@ -1064,29 +1105,121 @@
     treeEl.appendChild(levels);
   }
 
-  function doInsert(delay, animate) {
+  function stepSiftEnabled() {
+    const el = $('#chk-step-sift');
+    return !!(el && el.checked);
+  }
+
+  function swapIdx(a, b) {
+    const ta = ht.heap_[a];
+    const tb = ht.heap_[b];
+    ht.heap_[a] = tb;
+    if (tb) tb.i = a;
+    ht.heap_[b] = ta;
+    if (ta) ta.i = b;
+  }
+
+  function cloneState() {
+    const nodes = [];
+    for (let i = 0; i < ht.heap_size_; i++) {
+      const n = ht.heap_[i];
+      nodes.push(n ? { when: n.when, id: n.id, i: n.i } : null);
+    }
+    return {
+      timer_id_: ht.timer_id_,
+      heap_size_: ht.heap_size_,
+      now_: ht.now_,
+      nodes: nodes,
+      selectedId: selectedId
+    };
+  }
+
+  function restoreState(snap) {
+    ht.timer_id_ = snap.timer_id_;
+    ht.heap_size_ = snap.heap_size_;
+    ht.now_ = snap.now_;
+    ht.heap_ = [];
+    ht.timer_map_.clear();
+    for (let i = 0; i < snap.nodes.length; i++) {
+      const src = snap.nodes[i];
+      if (!src) {
+        ht.heap_[i] = null;
+        continue;
+      }
+      const n = { when: src.when, id: src.id, i: src.i };
+      ht.heap_[i] = n;
+      ht.timer_map_.set(n.id, n);
+    }
+    selectedId = snap.selectedId;
+  }
+
+  async function replaySwaps(swaps, kind) {
+    if (!swaps || !swaps.length) return;
+    // Undo then replay so the viewer sees each exchange.
+    for (let k = swaps.length - 1; k >= 0; k--) {
+      swapIdx(swaps[k][0], swaps[k][1]);
+    }
+    render({ siftPath: [swaps[0][0], swaps[0][1]] });
+    await sleep(260);
+    for (let k = 0; k < swaps.length; k++) {
+      const a = swaps[k][0];
+      const b = swaps[k][1];
+      swapIdx(a, b);
+      const key = kind === 'up' ? 'log_swap_up' : 'log_swap_down';
+      const tag = kind === 'up' ? t('tag_sift_up') : t('tag_sift_down');
+      log(tag, t(key, { n: k + 1, total: swaps.length, a: a, b: b }), 'tag-sift');
+      render({ siftPath: [a, b] });
+      await sleep(320);
+    }
+  }
+
+  async function doInsert(delay, animate) {
+    const wantStep = animate && stepSiftEnabled();
+    const before = cloneState();
     const res = ht.Add(delay);
     log(t('tag_insert'), t('log_insert', {
       id: res.id, delay: delay, when: res.when,
-      start: res.path[0], path: res.path.join(' → '), final: res.i
+      start: res.start, path: res.path.join(' → '), final: res.i
     }), 'tag-insert');
-    if (res.path.length > 1) {
-      log(t('tag_sift_up'), t('log_sift_up', { path: res.path.join(' → ') }), 'tag-sift');
+    if (!wantStep || !res.swaps.length) {
+      if (res.path.length > 1) {
+        log(t('tag_sift_up'), t('log_sift_up', { path: res.path.join(' → ') }), 'tag-sift');
+      }
+      render({
+        insertIdx: res.i,
+        siftPath: res.path,
+        inserting: true
+      });
+      return res;
     }
-    render({
-      insertIdx: res.i,
-      siftPath: res.path,
-      inserting: true
-    });
+
+    // Replay: restore, append at leaf, then each SiftUp swap.
+    restoreState(before);
+    if (ht.heap_size_ >= ht.heap_.length) {
+      const n = Math.max(16, Math.floor(ht.heap_.length * 3 / 2) || 16);
+      while (ht.heap_.length < n) ht.heap_.push(null);
+    }
+    const node = { when: res.when, id: res.id, i: ht.heap_size_ };
+    ht.heap_[ht.heap_size_] = node;
+    ht.heap_size_++;
+    ht.timer_id_ = Math.max(ht.timer_id_, res.id);
+    ht.timer_map_.set(node.id, node);
+    log(t('tag_sift_up'), t('log_step_append', { start: res.start }), 'tag-sift');
+    render({ insertIdx: res.start, inserting: true });
+    await sleep(280);
+    await replaySwaps(res.swaps, 'up');
+    render({ insertIdx: node.i, siftPath: res.path, inserting: true });
     return res;
   }
 
   async function doUpdateTo(targetNow, animate) {
-    const before = ht.now_;
+    const wantStep = animate && stepSiftEnabled();
+    const before = cloneState();
+    const beforeNow = ht.now_;
     const { fired, events } = ht.Update(targetNow);
     if (fired.length === 0) {
       log(t('tag_trigger'), t('log_trigger_none', {
-        before: before, now: ht.now_, root: ht.rootWhen() ?? '—'
+        before: beforeNow, now: ht.now_, root: ht.rootWhen() ?? '—'
       }), 'tag-trigger');
       render();
       return { fired, events };
@@ -1099,14 +1232,46 @@
         log(t('tag_sift_down'), t('log_sift_down', { path: ev.downPath.join(' → ') }), 'tag-sift');
       }
     }
-    // Highlight root fire then sift of last event
-    const last = events[events.length - 1];
-    render({
-      fireIdxs: [0],
-      siftPath: last ? last.downPath : []
-    });
-    if (animate) await sleep(400);
-    render({ siftPath: last ? last.downPath : [] });
+    if (!wantStep) {
+      const last = events[events.length - 1];
+      render({
+        fireIdxs: [0],
+        siftPath: last ? last.downPath : []
+      });
+      if (animate) await sleep(400);
+      render({ siftPath: last ? last.downPath : [] });
+      return { fired, events };
+    }
+
+    // Step through each pop: restore to pre-Update, then replay pops one by one.
+    restoreState(before);
+    ht.now_ = targetNow;
+    for (const ev of events) {
+      if (!demoRunning && !animBusy) break;
+      const root = ht.heap_[0];
+      render({ fireIdxs: [0] });
+      await sleep(260);
+      ht.heap_size_--;
+      ht.timer_map_.delete(ev.id);
+      if (root) root.i = -1;
+      if (ht.heap_size_ === 0) {
+        ht.heap_[0] = null;
+        render();
+        await sleep(200);
+        continue;
+      }
+      const moved = ht.heap_[ht.heap_size_];
+      ht.heap_[0] = moved;
+      ht.heap_[ht.heap_size_] = null;
+      if (moved) moved.i = 0;
+      if (ev.fillFrom >= 0) {
+        log(t('tag_sift_down'), t('log_fill_hole', { from: ev.fillFrom, hole: 0 }), 'tag-sift');
+      }
+      render({ siftPath: [0], fireIdxs: [] });
+      await sleep(240);
+      await replaySwaps(ev.downSwaps || [], 'down');
+    }
+    render();
     return { fired, events };
   }
 
@@ -1114,7 +1279,9 @@
     return doUpdateTo(ht.now_ + delta, animate);
   }
 
-  function doDelete(id) {
+  async function doDelete(id, animate) {
+    const wantStep = animate !== false && stepSiftEnabled();
+    const before = cloneState();
     const res = ht.Del(id);
     if (!res.ok) {
       log(t('tag_delete'), t('log_delete_miss', { id: id }), 'tag-delete');
@@ -1128,16 +1295,49 @@
       up: up.join(' → ') || res.hole,
       down: down.join(' → ') || res.hole
     }), 'tag-delete');
-    if (up.length > 1) log(t('tag_sift_up'), t('log_sift_up', { path: up.join(' → ') }), 'tag-sift');
-    if (down.length > 1) log(t('tag_sift_down'), t('log_sift_down', { path: down.join(' → ') }), 'tag-sift');
+    if (!wantStep) {
+      if (up.length > 1) log(t('tag_sift_up'), t('log_sift_up', { path: up.join(' → ') }), 'tag-sift');
+      if (down.length > 1) log(t('tag_sift_down'), t('log_sift_down', { path: down.join(' → ') }), 'tag-sift');
+      if (selectedId === id) selectedId = null;
+      render({
+        deleteIdx: res.hole,
+        siftPath: [...up, ...down]
+      });
+      return;
+    }
+
+    // Replay delete: highlight hole, fill from last, then each sift swap.
+    restoreState(before);
+    const node = ht.timer_map_.get(id);
+    const hole = node ? node.i : res.hole;
+    render({ deleteIdx: hole });
+    await sleep(280);
+    ht.timer_map_.delete(id);
+    if (node) node.i = -1;
+    ht.heap_size_--;
+    if (hole === ht.heap_size_) {
+      ht.heap_[hole] = null;
+      if (selectedId === id) selectedId = null;
+      render();
+      return;
+    }
+    const moved = ht.heap_[ht.heap_size_];
+    ht.heap_[hole] = moved;
+    ht.heap_[ht.heap_size_] = null;
+    if (moved) moved.i = hole;
+    log(t('tag_delete'), t('log_fill_hole', { from: res.fillFrom, hole: hole }), 'tag-delete');
+    render({ deleteIdx: hole, siftPath: [hole] });
+    await sleep(280);
+    await replaySwaps(res.upSwaps || [], 'up');
+    await replaySwaps(res.downSwaps || [], 'down');
     if (selectedId === id) selectedId = null;
     render({
-      deleteIdx: res.hole,
+      deleteIdx: hole,
       siftPath: [...up, ...down]
     });
   }
 
-  function resetAll() {
+    function resetAll() {
     demoRunning = false;
     ht.reset();
     selectedId = null;
@@ -1155,20 +1355,20 @@
     await sleep(400);
 
     // Insert several with various delays to build a non-trivial heap
-    doInsert(8);
-    await sleep(550);
-    doInsert(3);
-    await sleep(550);
-    doInsert(12);
-    await sleep(550);
-    doInsert(5);
-    await sleep(550);
-    doInsert(1);
-    await sleep(550);
-    doInsert(9);
-    await sleep(550);
-    doInsert(4);
-    await sleep(700);
+    await doInsert(8, true);
+    await sleep(200);
+    await doInsert(3, true);
+    await sleep(200);
+    await doInsert(12, true);
+    await sleep(200);
+    await doInsert(5, true);
+    await sleep(200);
+    await doInsert(1, true);
+    await sleep(200);
+    await doInsert(9, true);
+    await sleep(200);
+    await doInsert(4, true);
+    await sleep(300);
 
     log(t('tag_demo'), t('demo_advance'), 'tag-demo');
     await sleep(400);
@@ -1192,8 +1392,8 @@
         const tNode = ht.timer_map_.get(id);
         if (tNode && tNode.i !== 0) { delId = id; break; }
       }
-      doDelete(delId);
-      await sleep(800);
+      await doDelete(delId, true);
+      await sleep(400);
     }
 
     log(t('tag_demo'), t('demo_clear'), 'tag-demo');
@@ -1204,14 +1404,14 @@
 
     // Re-insert a few to leave a visible heap
     log(t('tag_demo'), t('demo_reinsert'), 'tag-demo');
-    doInsert(10);
-    await sleep(400);
-    doInsert(6);
-    await sleep(400);
-    doInsert(15);
-    await sleep(400);
-    doInsert(7);
-    await sleep(500);
+    await doInsert(10, true);
+    await sleep(180);
+    await doInsert(6, true);
+    await sleep(180);
+    await doInsert(15, true);
+    await sleep(180);
+    await doInsert(7, true);
+    await sleep(220);
 
     if (demoRunning) {
       log(t('tag_demo'), t('demo_end'), 'tag-demo');
@@ -1229,11 +1429,13 @@
   }
 
   // Wire controls
-  $('#btn-insert').addEventListener('click', () => {
+  $('#btn-insert').addEventListener('click', async () => {
     if (animBusy) return;
     const d = parseInt($('#delay-input').value, 10);
     if (Number.isNaN(d) || d < 0) return;
-    doInsert(d);
+    setBusy(true);
+    await doInsert(d, true);
+    setBusy(false);
   });
   $('#btn-step1').addEventListener('click', async () => {
     if (animBusy) return;
@@ -1255,11 +1457,13 @@
     await doUpdateTo(n, true);
     setBusy(false);
   });
-  $('#btn-delete').addEventListener('click', () => {
+  $('#btn-delete').addEventListener('click', async () => {
     if (animBusy) return;
     const id = parseInt($('#del-input').value, 10);
     if (Number.isNaN(id)) return;
-    doDelete(id);
+    setBusy(true);
+    await doDelete(id, true);
+    setBusy(false);
   });
   $('#btn-reset').addEventListener('click', () => {
     demoRunning = false;

@@ -440,6 +440,53 @@ int test_move_assign() {
     return 0;
 }
 
+int test_move_ctor() {
+    const auto past = HeapTimer::Clock::now() - std::chrono::seconds(2);
+    const auto future = HeapTimer::Clock::now() + std::chrono::hours(1);
+
+    HeapTimer src;
+    auto due = src.AddAt(past);
+    auto keep = src.AddAt(future);
+    ASSERT(src.Size() == 2);
+
+    HeapTimer dst(std::move(src));
+    ASSERT(src.Size() == 0);
+    ASSERT(dst.Size() == 2);
+    ASSERT(!src.Del(due));
+    ASSERT(!src.Del(keep));
+    ASSERT(src.Update().empty());
+
+    expect_ids(dst.Update(), {due});
+    ASSERT(dst.Size() == 1);
+    ASSERT(dst.Del(keep));
+    ASSERT(dst.Size() == 0);
+    ASSERT(dst.Update().empty());
+    return 0;
+}
+
+int test_delay_zero() {
+    HeapTimer t;
+    auto z1 = t.Add(0);
+    auto z2 = t.Add(0);
+    auto z3 = t.Add(0);
+    ASSERT(z1 != 0 && z2 != 0 && z3 != 0);
+    ASSERT(t.Size() == 3);
+
+    // delay_ms == 0 is already due for the next Update().
+    auto fired = t.Update();
+    expect_id_set(fired, {z1, z2, z3});
+    ASSERT(t.Size() == 0);
+    ASSERT(t.Update().empty());
+
+    auto keep = t.Add(0);
+    auto drop = t.Add(0);
+    ASSERT(t.Del(drop));
+    ASSERT(!t.Del(drop));
+    expect_ids(t.Update(), {keep});
+    ASSERT(t.Size() == 0);
+    return 0;
+}
+
 int benchmark() {
     HeapTimer t;
     std::unordered_set<HeapTimer::TimerId> ids;
@@ -536,6 +583,8 @@ static int run_unit_tests() {
         {"add_cancel_after_update", test_add_cancel_after_update},
         {"sift_and_delete_positions", test_sift_and_delete_positions},
         {"move_assign", test_move_assign},
+        {"move_ctor", test_move_ctor},
+        {"delay_zero", test_delay_zero},
     };
 
     int passed = 0;

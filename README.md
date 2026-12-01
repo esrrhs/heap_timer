@@ -21,10 +21,17 @@ Drop in a single header (`heap_timer.h`). No libraries to link.
 
 * **Header-only**: one file, C++11, no third-party deps
 * **4-ary heap**: fewer tree levels than a binary heap for large timer sets
-* **Monotonic clock**: deadlines use `std::chrono::steady_clock`
+* **Monotonic clock**: deadlines use `std::chrono::steady_clock` (millisecond delays via `Add`)
 * **O(log n) ops**: `Add` / `AddAt` / `Del` / `Update`
 * **Move-only**: not copyable (nodes are not shared across instances) and **not thread-safe**
 
+## Semantics
+
+* **Caller-driven**: there is no callback and no built-in repeating timer. Poll `Update()` yourself; to repeat, `Add` again after an id expires.
+* **Equal deadlines**: timers with the same `when` fire as a group before later deadlines, but **FIFO among ties is not guaranteed**.
+* **Timer ids**: per-instance counters starting at 1 (`uint64_t`). After move-assign/move-ctor, different instances may reuse the same numeric id.
+* **Capacity**: when the heap size reaches `HEAP_TIMER_MAX_SIZE` (default `INT32_MAX`), `Add` / `AddAt` return `0` and leave the heap unchanged.
+* **Clock / precision**: monotonic `steady_clock`; `Add(delay_ms)` uses whole milliseconds.
 
 ## Algorithm Demo
 
@@ -40,8 +47,9 @@ The demo mirrors the operations in `heap_timer.h`:
 - **Update**: while root `when ≤ now`, pop root (swap last → index 0, **SiftDown**), erase from `timer_map_`, collect expired ids.
 - **Delete Del**: find via `timer_map_`, mark `i = -1`, swap last into the hole, then **SiftUp** and **SiftDown** on that index (same as C++).
 - **Sift**: children of `i` are `i×4+1 … i×4+4`; SiftDown picks the minimum among up to four children.
+- **Step sift**: enable **Step sift** to pause on every SiftUp/SiftDown swap and on delete hole-fill (also used by ▶ Run demo).
 
-> Real code is header-only C++ (`steady_clock`, `delay_ms`). The demo uses abstract time units for teaching and animates sift paths / root pops. **Not thread-safe.**
+> Real code is header-only C++ (`steady_clock`, `delay_ms`). The demo uses abstract time units for teaching and can play each sift swap one step at a time. **Not thread-safe.**
 
 ```mermaid
 flowchart TB
@@ -87,20 +95,47 @@ Debug:
 Artifacts:
 
 * `heap_timer.h` — the library
-* `build/bin/heap_timer_test` — unit tests (default, also `./heap_timer_test test`) / optional benchmark
+* `build/bin/heap_timer_test` — unit tests (default, also `./heap_timer_test test`) / optional long self-benchmark
+* `build/bin/heap_timer_test_capacity` — capacity-limit path (`HEAP_TIMER_MAX_SIZE` override)
+* `build/bin/heap_timer_bench_compare` — HeapTimer vs `std::priority_queue` (+ optional WheelTimer)
 
 ```bash
-./build/bin/heap_timer_test        # unit tests
-./build/bin/heap_timer_test test   # same as default
+./build/bin/heap_timer_test              # unit tests
+./build/bin/heap_timer_test test         # same as default
+./build/bin/heap_timer_test_capacity     # Add returns 0 at capacity
 ```
 
-Unit tests cover the existing smoke cases plus deterministic boundaries: empty heap, equal deadlines, cancel and repeated cancel, add/cancel after `Update` returns (the API has no callbacks), 4-ary sift/delete ordering, and move assignment. New cases use `AddAt` with past or future time points and do not sleep.
+Unit tests cover smoke cases plus deterministic boundaries: empty heap, equal deadlines, cancel / repeated cancel, add/cancel after `Update` (no callbacks), 4-ary sift/delete ordering, move construct/assign, and `Add(0)`. Capacity overflow is a separate binary so the default max size stays `INT32_MAX`.
 
-Run the long benchmark:
+Long self-benchmark (not run by default / CI):
 
 ```bash
 ./build/bin/heap_timer_test benchmark
 ```
+
+Compare benchmark (default unit tests do **not** run this):
+
+```bash
+./build/bin/heap_timer_bench_compare [N=100000] [cancel_count=N/2]
+```
+
+`WheelTimer` is linked only when `HEAP_TIMER_WHEEL_TIMER_DIR` points at a tree with `wheel_timer.h`, or when `../wheel_timer/wheel_timer.h` exists locally. GitHub CI has no that sibling repo; the binary still builds and compares against `std::priority_queue`.
+
+### Sample compare numbers
+
+Measured on this box (not a claim about your machine):
+
+* Host: Linux x86_64, 8× Intel Xeon (VM), GCC 14.2, `CMAKE_BUILD_TYPE=Release`
+* Workload: `N=100000` inserts with mixed future deadlines; cancel `50000`; fire `N` already-due timers
+* Note: PQ “cancel” is lazy mark+skip on pop; HeapTimer/WheelTimer `Del` removes immediately
+
+| Impl | insert | cancel | fire |
+|------|-------:|-------:|-----:|
+| HeapTimer | 27.95 ms | 3.39 ms | 26.12 ms |
+| `std::priority_queue` + lazy del | 2.83 ms | 1.35 ms | 11.48 ms |
+| WheelTimer (local sibling) | 4.10 ms | 1.53 ms | 3.88 ms |
+
+WheelTimer fire here uses `Add(0)` immediate timers (ready list), so it is not the same cascade cost as long-delay wheel traffic.
 
 ## Usage
 

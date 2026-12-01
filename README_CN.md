@@ -21,10 +21,17 @@
 
 * **Header-only**：单文件、C++11、零依赖
 * **四叉堆**：相对二叉堆层数更少，适合大量定时器
-* **单调时钟**：截止时间使用 `std::chrono::steady_clock`
+* **单调时钟**：截止时间使用 `std::chrono::steady_clock`（`Add` 的延时以毫秒计）
 * **O(log n)**：`Add` / `AddAt` / `Del` / `Update`
 * **仅可移动**：不可拷贝（节点不在实例间共享），**非线程安全**
 
+## 语义说明
+
+* **调用方驱动**：没有回调，也没有内置重复定时器。需要自行轮询 `Update()`；若要重复触发，到期后再 `Add`。
+* **相同截止时间**：同一 `when` 的定时器会作为一组先于更晚的截止时间触发，但**同组内不保证 FIFO**。
+* **定时器 ID**：按实例从 1 递增（`uint64_t`）。移动构造/赋值后，不同实例可能出现相同的数字 ID。
+* **容量**：堆大小达到 `HEAP_TIMER_MAX_SIZE`（默认 `INT32_MAX`）时，`Add` / `AddAt` 返回 `0`，堆不变。
+* **时钟 / 精度**：单调时钟 `steady_clock`；`Add(delay_ms)` 使用整毫秒。
 
 ## 算法演示
 
@@ -40,8 +47,9 @@
 - **触发 Update**：当根节点 `when ≤ now` 时反复弹根（末尾换到下标 0，再 **SiftDown**），从 `timer_map_` 擦除并收集到期 id。
 - **删除 Delete（Del）**：经 `timer_map_` 定位，标记 `i = -1`，末尾填洞后对该下标先 **SiftUp** 再 **SiftDown**（与 C++ 相同）。
 - **堆调整 Sift**：`i` 的子节点为 `i×4+1 … i×4+4`；SiftDown 在至多四个孩子中选最小者下沉。
+- **逐步 Sift**：勾选 **逐步 Sift** 可逐次播放每一次上浮/下沉交换以及删除时的填洞（▶ 演示一遍 也会使用）。
 
-> 真实代码为仅头文件的 C++（`steady_clock`、`delay_ms`）。演示页用抽象时间单位做教学动画（高亮上浮/下沉路径与根弹出）。**非线程安全。**
+> 真实代码为仅头文件的 C++（`steady_clock`、`delay_ms`）。演示页用抽象时间单位做教学，并可逐步播放每一次交换。**非线程安全。**
 
 ```mermaid
 flowchart TB
@@ -87,20 +95,47 @@ Debug：
 产物：
 
 * `heap_timer.h` — 库本体
-* `build/bin/heap_timer_test` — 单元测试（默认，也可 `./heap_timer_test test`）/ 可选 benchmark
+* `build/bin/heap_timer_test` — 单元测试（默认，也可 `./heap_timer_test test`）/ 可选长时间自测 benchmark
+* `build/bin/heap_timer_test_capacity` — 容量上限路径（通过 `HEAP_TIMER_MAX_SIZE` 覆盖）
+* `build/bin/heap_timer_bench_compare` — HeapTimer 对比 `std::priority_queue`（可选 WheelTimer）
 
 ```bash
-./build/bin/heap_timer_test        # 单元测试
-./build/bin/heap_timer_test test   # 与默认相同
+./build/bin/heap_timer_test              # 单元测试
+./build/bin/heap_timer_test test         # 与默认相同
+./build/bin/heap_timer_test_capacity     # 容量满时 Add 返回 0
 ```
 
-单元测试覆盖原有冒烟用例，并补充确定性边界：空堆、相同截止时间、取消与重复取消、`Update` 返回后新增/取消（本 API 无回调）、四叉堆上浮/下沉/删除后的顺序，以及移动赋值。新增用例用 `AddAt` 指定过去或未来时间点，不依赖 sleep。
+单元测试覆盖冒烟与确定性边界：空堆、相同截止时间、取消/重复取消、`Update` 后新增/取消（无回调）、四叉堆上浮/下沉/删除顺序、移动构造/赋值、`Add(0)`。容量溢出单独成二进制，默认上限仍为 `INT32_MAX`。
 
-运行长时间 benchmark：
+长时间自测 benchmark（默认 / CI 不跑）：
 
 ```bash
 ./build/bin/heap_timer_test benchmark
 ```
+
+对比基准（默认单元测试**不会**跑）：
+
+```bash
+./build/bin/heap_timer_bench_compare [N=100000] [cancel_count=N/2]
+```
+
+仅当 `HEAP_TIMER_WHEEL_TIMER_DIR` 指向含 `wheel_timer.h` 的目录，或本地存在 `../wheel_timer/wheel_timer.h` 时才会编译进 WheelTimer。GitHub CI 没有该兄弟仓库时仍能编译，并完成与 `std::priority_queue` 的对比。
+
+### 对比基准样例
+
+在本机测得（不代表你的机器）：
+
+* 环境：Linux x86_64，8× Intel Xeon（虚拟机），GCC 14.2，`CMAKE_BUILD_TYPE=Release`
+* 负载：`N=100000` 插入（混合未来截止时间）；取消 `50000`；触发 `N` 个已到期定时器
+* 说明：优先队列的“取消”是懒删除（标记后在弹出时跳过）；HeapTimer/WheelTimer 的 `Del` 立即移除
+
+| 实现 | 插入 | 取消 | 触发 |
+|------|-------:|-------:|-----:|
+| HeapTimer | 27.95 ms | 3.39 ms | 26.12 ms |
+| `std::priority_queue` + 懒删除 | 2.83 ms | 1.35 ms | 11.48 ms |
+| WheelTimer（本地兄弟仓） | 4.10 ms | 1.53 ms | 3.88 ms |
+
+此处 WheelTimer 的触发使用 `Add(0)` 立即定时器（ready 列表），与长延时轮转级联的成本不同。
 
 ## 用法
 

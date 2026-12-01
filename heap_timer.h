@@ -14,6 +14,12 @@
 #define HEAP_TIMER_VERSION_PATCH 0
 #define HEAP_TIMER_VERSION_STRING "1.0.0"
 
+// Default capacity matches int32 heap indices. Tests may override with a
+// smaller HEAP_TIMER_MAX_SIZE before including this header.
+#ifndef HEAP_TIMER_MAX_SIZE
+#define HEAP_TIMER_MAX_SIZE (std::numeric_limits<int32_t>::max())
+#endif
+
 class HeapTimer {
 public:
     using Clock = std::chrono::steady_clock;
@@ -53,7 +59,7 @@ public:
     }
 
     TimerId AddAt(TimePoint when) {
-        if (heap_size_ >= static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+        if (heap_size_ >= static_cast<size_t>(HEAP_TIMER_MAX_SIZE)) {
             return 0;
         }
         if (heap_size_ >= heap_.size()) {
