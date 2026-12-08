@@ -3,7 +3,6 @@
 #include <chrono>
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -69,14 +68,13 @@ public:
             }
             heap_.resize(n);
         }
-        auto t = std::make_shared<TimerNode>();
-        t->i = static_cast<int32_t>(heap_size_++);
-        t->when = when;
-        t->id = ++timer_id_;
-        heap_[t->i] = t;
-        SiftUp(t->i);
-        timer_map_[t->id] = t;
-        return t->id;
+        const TimerId id = ++timer_id_;
+        const int32_t i = static_cast<int32_t>(heap_size_++);
+        heap_[static_cast<size_t>(i)].when = when;
+        heap_[static_cast<size_t>(i)].id = id;
+        timer_map_[id] = i;
+        SiftUp(i);
+        return id;
     }
 
     bool Del(TimerId id) {
@@ -84,22 +82,20 @@ public:
         if (it == timer_map_.end()) {
             return false;
         }
-        auto t = it->second;
-        auto i = t->i;
-        if (i < 0 || static_cast<size_t>(i) >= heap_size_ || heap_[i] != t) {
+        const int32_t i = it->second;
+        if (i < 0 || static_cast<size_t>(i) >= heap_size_ ||
+            heap_[static_cast<size_t>(i)].id != id) {
             return false;
         }
 
         timer_map_.erase(it);
-        t->i = -1;
 
         heap_size_--;
         if (static_cast<size_t>(i) == heap_size_) {
-            heap_[i] = nullptr;
+            // Removed the last slot; nothing to sift.
         } else {
-            heap_[i] = heap_[heap_size_];
-            heap_[heap_size_] = nullptr;
-            heap_[i]->i = i;
+            heap_[static_cast<size_t>(i)] = heap_[heap_size_];
+            timer_map_[heap_[static_cast<size_t>(i)].id] = i;
             SiftUp(i);
             SiftDown(i);
         }
@@ -108,30 +104,62 @@ public:
     }
 
     std::vector<TimerId> Update() {
-        auto now = Clock::now();
+        const auto now = Clock::now();
         std::vector<TimerId> ret;
         while (heap_size_ > 0) {
-            auto t = heap_[0];
-            if (t->when > now) {
+            if (heap_[0].when > now) {
                 break;
             }
 
+            const TimerId id = heap_[0].id;
+            timer_map_.erase(id);
+
             heap_size_--;
-            if (heap_size_ == 0) {
-                heap_[0] = nullptr;
-            } else {
+            if (heap_size_ > 0) {
                 heap_[0] = heap_[heap_size_];
-                heap_[heap_size_] = nullptr;
-                heap_[0]->i = 0;
+                timer_map_[heap_[0].id] = 0;
                 SiftDown(0);
             }
 
-            t->i = -1;
-            timer_map_.erase(t->id);
-            ret.push_back(t->id);
+            ret.push_back(id);
         }
 
         return ret;
+    }
+
+    // Drop every timer. Size() becomes 0; old ids Del to false; Update is empty.
+    // Timer ids keep incrementing (not reset), so ids are not reused on this
+    // instance after Clear.
+    void Clear() {
+        heap_size_ = 0;
+        timer_map_.clear();
+    }
+
+    // False when empty. On true, *out is the absolute deadline of the heap
+    // root (may already be <= Clock::now()). out must be non-null.
+    bool NextDeadline(TimePoint* out) const {
+        if (heap_size_ == 0 || out == nullptr) {
+            return false;
+        }
+        *out = heap_[0].when;
+        return true;
+    }
+
+    // False when empty. On true, *out_ms is whole milliseconds from
+    // Clock::now() until the next deadline, clamped to 0 when already due.
+    // out_ms must be non-null.
+    bool MsUntilNext(int64_t* out_ms) const {
+        if (heap_size_ == 0 || out_ms == nullptr) {
+            return false;
+        }
+        const auto now = Clock::now();
+        const auto diff = heap_[0].when - now;
+        int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(diff).count();
+        if (ms < 0) {
+            ms = 0;
+        }
+        *out_ms = ms;
+        return true;
     }
 
     size_t Size() const {
@@ -139,40 +167,44 @@ public:
     }
 
 private:
+    void SetIndex(int32_t i) {
+        timer_map_[heap_[static_cast<size_t>(i)].id] = i;
+    }
+
     void SiftUp(int32_t i) {
-        auto when = heap_[i]->when;
-        auto tmp = heap_[i];
+        const TimerNode tmp = heap_[static_cast<size_t>(i)];
         while (i > 0) {
-            auto p = (i - 1) / 4;
-            if (when >= heap_[p]->when) {
+            const int32_t p = (i - 1) / 4;
+            if (tmp.when >= heap_[static_cast<size_t>(p)].when) {
                 break;
             }
-            heap_[i] = heap_[p];
-            heap_[i]->i = i;
-            heap_[p] = tmp;
-            tmp->i = p;
+            heap_[static_cast<size_t>(i)] = heap_[static_cast<size_t>(p)];
+            SetIndex(i);
             i = p;
         }
+        heap_[static_cast<size_t>(i)] = tmp;
+        SetIndex(i);
     }
 
     void SiftDown(int32_t i) {
-        auto when = heap_[i]->when;
-        auto tmp = heap_[i];
+        const TimerNode tmp = heap_[static_cast<size_t>(i)];
         while (true) {
-            auto c = i * 4 + 1;
-            auto c3 = c + 2;
+            int32_t c = i * 4 + 1;
+            int32_t c3 = c + 2;
             if (c < 0 || static_cast<size_t>(c) >= heap_size_) {
                 break;
             }
-            auto w = heap_[c]->when;
-            if (static_cast<size_t>(c + 1) < heap_size_ && heap_[c + 1]->when < w) {
-                w = heap_[c + 1]->when;
+            auto w = heap_[static_cast<size_t>(c)].when;
+            if (static_cast<size_t>(c + 1) < heap_size_ &&
+                heap_[static_cast<size_t>(c + 1)].when < w) {
+                w = heap_[static_cast<size_t>(c + 1)].when;
                 c++;
             }
             if (c3 >= 0 && static_cast<size_t>(c3) < heap_size_) {
-                auto w3 = heap_[c3]->when;
-                if (static_cast<size_t>(c3 + 1) < heap_size_ && heap_[c3 + 1]->when < w3) {
-                    w3 = heap_[c3 + 1]->when;
+                auto w3 = heap_[static_cast<size_t>(c3)].when;
+                if (static_cast<size_t>(c3 + 1) < heap_size_ &&
+                    heap_[static_cast<size_t>(c3 + 1)].when < w3) {
+                    w3 = heap_[static_cast<size_t>(c3 + 1)].when;
                     c3++;
                 }
                 if (w3 < w) {
@@ -180,26 +212,24 @@ private:
                     c = c3;
                 }
             }
-            if (w >= when) {
+            if (w >= tmp.when) {
                 break;
             }
-            heap_[i] = heap_[c];
-            heap_[i]->i = i;
-            heap_[c] = tmp;
-            tmp->i = c;
+            heap_[static_cast<size_t>(i)] = heap_[static_cast<size_t>(c)];
+            SetIndex(i);
             i = c;
         }
+        heap_[static_cast<size_t>(i)] = tmp;
+        SetIndex(i);
     }
 
     struct TimerNode {
         TimePoint when{};
         TimerId id = 0;
-        int32_t i = 0;
     };
 
-    using TimerNodePtr = std::shared_ptr<TimerNode>;
     TimerId timer_id_ = 0;
-    std::vector<TimerNodePtr> heap_;
+    std::vector<TimerNode> heap_;
     size_t heap_size_ = 0;
-    std::unordered_map<TimerId, TimerNodePtr> timer_map_;
+    std::unordered_map<TimerId, int32_t> timer_map_;
 };

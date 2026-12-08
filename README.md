@@ -23,7 +23,9 @@ Drop in a single header (`heap_timer.h`). No libraries to link.
 * **4-ary heap**: fewer tree levels than a binary heap for large timer sets
 * **Monotonic clock**: deadlines use `std::chrono::steady_clock` (millisecond delays via `Add`)
 * **O(log n) ops**: `Add` / `AddAt` / `Del` / `Update`
-* **Move-only**: not copyable (nodes are not shared across instances) and **not thread-safe**
+* **Value-backed heap**: timer nodes live in a contiguous array; `timer_map_` stores `id → index` (no per-timer `shared_ptr`)
+* **Peek / clear**: `NextDeadline` / `MsUntilNext` for event-loop sleep, plus `Clear()`
+* **Move-only**: not copyable and **not thread-safe**
 
 ## Semantics
 
@@ -43,9 +45,9 @@ Interactive visualization of the **4-ary min-heap** timer — open and click aro
 
 The demo mirrors the operations in `heap_timer.h`:
 
-- **Insert Add / AddAt**: append a `TimerNode { when, id, i }` at `heap_size_`, then **SiftUp** along parents `(i−1)/4`.
+- **Insert Add / AddAt**: append a `TimerNode { when, id }` at `heap_size_`, record `id → index` in `timer_map_`, then **SiftUp** along parents `(i−1)/4` (map indices stay in sync).
 - **Update**: while root `when ≤ now`, pop root (swap last → index 0, **SiftDown**), erase from `timer_map_`, collect expired ids.
-- **Delete Del**: find via `timer_map_`, mark `i = -1`, swap last into the hole, then **SiftUp** and **SiftDown** on that index (same as C++).
+- **Delete Del**: look up the index in `timer_map_`, erase it, swap last into the hole, then **SiftUp** and **SiftDown** on that index (same as C++).
 - **Sift**: children of `i` are `i×4+1 … i×4+4`; SiftDown picks the minimum among up to four children.
 - **Step sift**: enable **Step sift** to pause on every SiftUp/SiftDown swap and on delete hole-fill (also used by ▶ Run demo).
 
@@ -70,7 +72,7 @@ flowchart TB
 ## Prerequisites
 
 * CMake (>= 3.12)
-* C++11 compiler (GCC / Clang / Apple Clang / MinGW)
+* C++11 compiler (GCC / Clang / Apple Clang / MinGW / MSVC)
 
 ## Build
 
@@ -105,7 +107,7 @@ Artifacts:
 ./build/bin/heap_timer_test_capacity     # Add returns 0 at capacity
 ```
 
-Unit tests cover smoke cases plus deterministic boundaries: empty heap, equal deadlines, cancel / repeated cancel, add/cancel after `Update` (no callbacks), 4-ary sift/delete ordering, move construct/assign, and `Add(0)`. Capacity overflow is a separate binary so the default max size stays `INT32_MAX`.
+Unit tests cover smoke cases plus deterministic boundaries: empty heap, equal deadlines, cancel / repeated cancel, add/cancel after `Update` (no callbacks), 4-ary sift/delete ordering, move construct/assign, `Add(0)`, `NextDeadline` / `MsUntilNext`, and `Clear()`. Capacity overflow is a separate binary so the default max size stays `INT32_MAX`.
 
 Long self-benchmark (not run by default / CI):
 
@@ -131,9 +133,9 @@ Measured on this box (not a claim about your machine):
 
 | Impl | insert | cancel | fire |
 |------|-------:|-------:|-----:|
-| HeapTimer | 27.95 ms | 3.39 ms | 26.12 ms |
-| `std::priority_queue` + lazy del | 2.83 ms | 1.35 ms | 11.48 ms |
-| WheelTimer (local sibling) | 4.10 ms | 1.53 ms | 3.88 ms |
+| HeapTimer | 8.51 ms | 2.22 ms | 14.58 ms |
+| `std::priority_queue` + lazy del | 2.70 ms | 1.69 ms | 11.63 ms |
+| WheelTimer (local sibling) | 4.02 ms | 1.43 ms | 3.82 ms |
 
 WheelTimer fire here uses `Add(0)` immediate timers (ready list), so it is not the same cascade cost as long-delay wheel traffic.
 
@@ -162,6 +164,22 @@ Absolute deadlines:
 
 ```cpp
 auto id = t.AddAt(HeapTimer::Clock::now() + std::chrono::milliseconds(50));
+```
+
+Next deadline (for event-loop sleep) and clear:
+
+```cpp
+HeapTimer::TimePoint when;
+int64_t sleep_ms = 0;
+if (t.NextDeadline(&when)) {
+    // Absolute root deadline; may already be <= now.
+}
+if (t.MsUntilNext(&sleep_ms)) {
+    // Milliseconds until root; 0 if already due. False when empty.
+    // std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
+}
+
+t.Clear();  // drop all timers; Size()==0; ids keep incrementing
 ```
 
 Version macros (for host checks / packaging):

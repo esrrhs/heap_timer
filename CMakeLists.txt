@@ -29,18 +29,21 @@ if(HEAP_TIMER_BUILD_TESTS)
     target_link_libraries(heap_timer_test PRIVATE heap_timer)
     target_compile_options(heap_timer_test PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
     )
 
     add_executable(heap_timer_test_capacity test_capacity.cpp)
     target_link_libraries(heap_timer_test_capacity PRIVATE heap_timer)
     target_compile_options(heap_timer_test_capacity PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
     )
 
     add_executable(heap_timer_bench_compare bench_compare.cpp)
     target_link_libraries(heap_timer_bench_compare PRIVATE heap_timer)
     target_compile_options(heap_timer_bench_compare PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
     )
     if(HEAP_TIMER_WHEEL_TIMER_DIR AND EXISTS "${HEAP_TIMER_WHEEL_TIMER_DIR}/wheel_timer.h")
         message(STATUS "bench_compare: WheelTimer from ${HEAP_TIMER_WHEEL_TIMER_DIR}")

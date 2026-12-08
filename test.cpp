@@ -487,6 +487,95 @@ int test_delay_zero() {
     return 0;
 }
 
+
+int test_next_deadline() {
+    HeapTimer t;
+    HeapTimer::TimePoint when{};
+    int64_t ms = -1;
+
+    ASSERT(!t.NextDeadline(&when));
+    ASSERT(!t.MsUntilNext(&ms));
+    ASSERT(!t.NextDeadline(nullptr));
+    ASSERT(!t.MsUntilNext(nullptr));
+
+    const auto future = HeapTimer::Clock::now() + std::chrono::hours(1);
+    const auto near = future + std::chrono::milliseconds(10);
+    const auto far = future + std::chrono::milliseconds(1000);
+    auto near_id = t.AddAt(near);
+    auto far_id = t.AddAt(far);
+    ASSERT(near_id != 0 && far_id != 0);
+    ASSERT(t.Size() == 2);
+
+    ASSERT(t.NextDeadline(&when));
+    ASSERT(when == near);
+    ASSERT(t.MsUntilNext(&ms));
+    ASSERT(ms > 0);
+
+    ASSERT(t.Del(near_id));
+    ASSERT(t.NextDeadline(&when));
+    ASSERT(when == far);
+
+    const auto past = HeapTimer::Clock::now() - std::chrono::seconds(2);
+    auto due = t.AddAt(past);
+    ASSERT(due != 0);
+    ASSERT(t.NextDeadline(&when));
+    ASSERT(when == past);
+    ASSERT(t.MsUntilNext(&ms));
+    ASSERT(ms == 0);
+
+    expect_ids(t.Update(), {due});
+    ASSERT(t.NextDeadline(&when));
+    ASSERT(when == far);
+
+    t.Clear();
+    ASSERT(!t.NextDeadline(&when));
+    ASSERT(!t.MsUntilNext(&ms));
+    return 0;
+}
+
+int test_clear() {
+    HeapTimer t;
+    const auto past = HeapTimer::Clock::now() - std::chrono::seconds(1);
+    const auto future = HeapTimer::Clock::now() + std::chrono::hours(1);
+
+    auto a = t.AddAt(past);
+    auto b = t.AddAt(future);
+    auto c = t.AddAt(future + std::chrono::milliseconds(1));
+    ASSERT(a != 0 && b != 0 && c != 0);
+    ASSERT(t.Size() == 3);
+
+    t.Clear();
+    ASSERT(t.Size() == 0);
+    ASSERT(t.Update().empty());
+    ASSERT(!t.Del(a));
+    ASSERT(!t.Del(b));
+    ASSERT(!t.Del(c));
+
+    HeapTimer::TimePoint when{};
+    int64_t ms = 0;
+    ASSERT(!t.NextDeadline(&when));
+    ASSERT(!t.MsUntilNext(&ms));
+
+    // Ids keep incrementing after Clear (no reuse on this instance).
+    auto d = t.AddAt(past);
+    auto e = t.AddAt(future);
+    ASSERT(d != 0 && e != 0);
+    ASSERT(d > c);
+    ASSERT(e > d);
+    ASSERT(t.Size() == 2);
+    expect_ids(t.Update(), {d});
+    ASSERT(t.Del(e));
+    ASSERT(t.Size() == 0);
+
+    t.Clear();
+    t.Clear();
+    ASSERT(t.Size() == 0);
+    auto f = t.Add(0);
+    ASSERT(f > e);
+    expect_ids(t.Update(), {f});
+    return 0;
+}
+
 int benchmark() {
     HeapTimer t;
     std::unordered_set<HeapTimer::TimerId> ids;
@@ -585,6 +674,8 @@ static int run_unit_tests() {
         {"move_assign", test_move_assign},
         {"move_ctor", test_move_ctor},
         {"delay_zero", test_delay_zero},
+        {"next_deadline", test_next_deadline},
+        {"clear", test_clear},
     };
 
     int passed = 0;

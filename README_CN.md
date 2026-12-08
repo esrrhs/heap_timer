@@ -23,13 +23,15 @@
 * **四叉堆**：相对二叉堆层数更少，适合大量定时器
 * **单调时钟**：截止时间使用 `std::chrono::steady_clock`（`Add` 的延时以毫秒计）
 * **O(log n)**：`Add` / `AddAt` / `Del` / `Update`
-* **仅可移动**：不可拷贝（节点不在实例间共享），**非线程安全**
+* **值语义堆**：定时器节点存放在连续数组中；`timer_map_` 存 `id → 下标`（不再为每个定时器分配 `shared_ptr`）
+* **查询 / 清空**：`NextDeadline` / `MsUntilNext` 供事件循环决定休眠，以及 `Clear()`
+* **仅可移动**：不可拷贝，**非线程安全**
 
 ## 语义说明
 
-* **调用方驱动**：没有回调，也没有内置重复定时器。需要自行轮询 `Update()`；若要重复触发，到期后再 `Add`。
+* **调用方驱动**：没有回调，也没有内置重复定时器。需要自行轮询 `Update()`；若要重复触发，到期后再 `Add`。可用 `NextDeadline` / `MsUntilNext` 决定事件循环可以睡多久。
 * **相同截止时间**：同一 `when` 的定时器会作为一组先于更晚的截止时间触发，但**同组内不保证 FIFO**。
-* **定时器 ID**：按实例从 1 递增（`uint64_t`）。移动构造/赋值后，不同实例可能出现相同的数字 ID。
+* **定时器 ID**：按实例从 1 递增（`uint64_t`）。`Clear()` **不会**重置计数器，因此同一实例清空后不会复用旧 ID。移动构造/赋值后，不同实例可能出现相同的数字 ID。
 * **容量**：堆大小达到 `HEAP_TIMER_MAX_SIZE`（默认 `INT32_MAX`）时，`Add` / `AddAt` 返回 `0`，堆不变。
 * **时钟 / 精度**：单调时钟 `steady_clock`；`Add(delay_ms)` 使用整毫秒。
 
@@ -43,9 +45,9 @@
 
 演示覆盖与 `heap_timer.h` 一致的操作：
 
-- **插入 Insert（Add / AddAt）**：在 `heap_size_` 追加 `TimerNode { when, id, i }`，再沿父链 `(i−1)/4` **SiftUp**。
+- **插入 Insert（Add / AddAt）**：在 `heap_size_` 追加 `TimerNode { when, id }`，在 `timer_map_` 写入 `id → 下标`，再沿父链 `(i−1)/4` **SiftUp**（移动节点时同步更新 map）。
 - **触发 Update**：当根节点 `when ≤ now` 时反复弹根（末尾换到下标 0，再 **SiftDown**），从 `timer_map_` 擦除并收集到期 id。
-- **删除 Delete（Del）**：经 `timer_map_` 定位，标记 `i = -1`，末尾填洞后对该下标先 **SiftUp** 再 **SiftDown**（与 C++ 相同）。
+- **删除 Delete（Del）**：经 `timer_map_` 查下标并擦除，末尾填洞后对该下标先 **SiftUp** 再 **SiftDown**（与 C++ 相同）。
 - **堆调整 Sift**：`i` 的子节点为 `i×4+1 … i×4+4`；SiftDown 在至多四个孩子中选最小者下沉。
 - **逐步 Sift**：勾选 **逐步 Sift** 可逐次播放每一次上浮/下沉交换以及删除时的填洞（▶ 演示一遍 也会使用）。
 
@@ -70,7 +72,7 @@ flowchart TB
 ## 前置依赖
 
 * CMake (>= 3.12)
-* C++11 编译器（GCC / Clang / Apple Clang / MinGW）
+* C++11 编译器（GCC / Clang / Apple Clang / MinGW / MSVC）
 
 ## 编译
 
@@ -105,7 +107,7 @@ Debug：
 ./build/bin/heap_timer_test_capacity     # 容量满时 Add 返回 0
 ```
 
-单元测试覆盖冒烟与确定性边界：空堆、相同截止时间、取消/重复取消、`Update` 后新增/取消（无回调）、四叉堆上浮/下沉/删除顺序、移动构造/赋值、`Add(0)`。容量溢出单独成二进制，默认上限仍为 `INT32_MAX`。
+单元测试覆盖冒烟与确定性边界：空堆、相同截止时间、取消/重复取消、`Update` 后新增/取消（无回调）、四叉堆上浮/下沉/删除顺序、移动构造/赋值、`Add(0)`、`NextDeadline` / `MsUntilNext`、`Clear()`。容量溢出单独成二进制，默认上限仍为 `INT32_MAX`。
 
 长时间自测 benchmark（默认 / CI 不跑）：
 
@@ -131,9 +133,9 @@ Debug：
 
 | 实现 | 插入 | 取消 | 触发 |
 |------|-------:|-------:|-----:|
-| HeapTimer | 27.95 ms | 3.39 ms | 26.12 ms |
-| `std::priority_queue` + 懒删除 | 2.83 ms | 1.35 ms | 11.48 ms |
-| WheelTimer（本地兄弟仓） | 4.10 ms | 1.53 ms | 3.88 ms |
+| HeapTimer | 8.51 ms | 2.22 ms | 14.58 ms |
+| `std::priority_queue` + 懒删除 | 2.70 ms | 1.69 ms | 11.63 ms |
+| WheelTimer（本地兄弟仓） | 4.02 ms | 1.43 ms | 3.82 ms |
 
 此处 WheelTimer 的触发使用 `Add(0)` 立即定时器（ready 列表），与长延时轮转级联的成本不同。
 
@@ -162,6 +164,22 @@ auto ret = t.Update();
 
 ```cpp
 auto id = t.AddAt(HeapTimer::Clock::now() + std::chrono::milliseconds(50));
+```
+
+下一个到期时间（供事件循环休眠）与清空：
+
+```cpp
+HeapTimer::TimePoint when;
+int64_t sleep_ms = 0;
+if (t.NextDeadline(&when)) {
+    // 堆根的绝对截止时间；可能已经 <= now。
+}
+if (t.MsUntilNext(&sleep_ms)) {
+    // 距下一个截止时间的毫秒数；已到期则为 0。空堆返回 false。
+    // std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
+}
+
+t.Clear();  // 丢弃全部定时器；Size()==0；id 计数继续递增
 ```
 
 版本宏（供宿主检查 / 打包）：

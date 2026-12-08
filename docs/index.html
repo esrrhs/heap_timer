@@ -494,7 +494,7 @@
     <strong>教学时间：</strong>本演示使用抽象时间单位（非真实毫秒）。
     <code>Add(delay)</code> 写入 <code>when = now + delay</code>，再 <code>SiftUp</code>；
     <code>Update(now)</code> 在根节点 <code>when ≤ now</code> 时反复弹出根（换末尾到 0，再 <code>SiftDown</code>）；
-    <code>Del(id)</code> 经 <code>timer_map_</code> 定位，末尾填洞后先 <code>SiftUp</code> 再 <code>SiftDown</code>。
+    <code>Del(id)</code> 经 <code>timer_map_</code>（id→下标）定位，末尾填洞后先 <code>SiftUp</code> 再 <code>SiftDown</code>。
     父子：父 <code>(i−1)/4</code>，子 <code>i×4+1 .. i×4+4</code>。逻辑与 <code>heap_timer.h</code> 一致；真实代码用 <code>steady_clock</code>，且<strong>非线程安全</strong>。
   </div>
 
@@ -595,7 +595,7 @@
     <div class="steps">
       <div class="step s-insert">
         <h3 data-i18n="walk_insert_title">① 插入 / SiftUp</h3>
-        <p data-i18n="walk_insert_body">Append 到 heap_[heap_size_]，沿父链 (i−1)/4 上浮，直到 when ≥ 父 when。写入 timer_map_。</p>
+        <p data-i18n="walk_insert_body">Append 到 heap_[heap_size_]，在 timer_map_ 写入 id→下标，沿父链 (i−1)/4 上浮并同步 map。</p>
       </div>
       <div class="step s-update">
         <h3 data-i18n="walk_update_title">② Update / 弹根</h3>
@@ -603,7 +603,7 @@
       </div>
       <div class="step s-delete">
         <h3 data-i18n="walk_delete_title">③ 删除 + Sift</h3>
-        <p data-i18n="walk_delete_body">按 id 查 map，i=-1；末尾填洞后对该下标先 SiftUp 再 SiftDown（与 C++ 相同）。</p>
+        <p data-i18n="walk_delete_body">按 id 查 map 得到下标并擦除；末尾填洞后对该下标先 SiftUp 再 SiftDown（与 C++ 相同）。</p>
       </div>
       <div class="step s-why">
         <h3 data-i18n="walk_why_title">④ 为何四叉</h3>
@@ -629,8 +629,15 @@
       this.timer_id_ = 0;
       this.heap_ = [];
       this.heap_size_ = 0;
+      // Matches C++: id -> heap index (nodes live in the array).
       this.timer_map_ = new Map();
       this.now_ = 0;
+    }
+
+    setIndex(i) {
+      const t = this.heap_[i];
+      t.i = i;
+      this.timer_map_.set(t.id, i);
     }
 
     Add(delay) {
@@ -653,21 +660,20 @@
       };
       this.heap_[this.heap_size_] = t;
       this.heap_size_++;
+      this.timer_map_.set(t.id, t.i);
       this.SiftUp(t.i, path, swaps);
-      this.timer_map_.set(t.id, t);
       return { id: t.id, when: t.when, i: t.i, path, swaps, start };
     }
 
     Del(id) {
-      const t = this.timer_map_.get(id);
-      if (!t) return { ok: false };
-      const i = t.i;
-      if (i < 0 || i >= this.heap_size_ || this.heap_[i] !== t) {
+      if (!this.timer_map_.has(id)) return { ok: false };
+      const i = this.timer_map_.get(id);
+      const t = this.heap_[i];
+      if (!t || i < 0 || i >= this.heap_size_ || t.id !== id) {
         return { ok: false };
       }
 
       this.timer_map_.delete(id);
-      t.i = -1;
 
       const upPath = [];
       const downPath = [];
@@ -683,7 +689,7 @@
         fillFrom = this.heap_size_;
         this.heap_[i] = this.heap_[this.heap_size_];
         this.heap_[this.heap_size_] = null;
-        this.heap_[i].i = i;
+        this.setIndex(i);
         this.SiftUp(i, upPath, upSwaps);
         this.SiftDown(i, downPath, downSwaps);
       }
@@ -702,6 +708,7 @@
         const downPath = [];
         const downSwaps = [];
         let fillFrom = -1;
+        this.timer_map_.delete(t.id);
         this.heap_size_--;
         if (this.heap_size_ === 0) {
           this.heap_[0] = null;
@@ -709,11 +716,9 @@
           fillFrom = this.heap_size_;
           this.heap_[0] = this.heap_[this.heap_size_];
           this.heap_[this.heap_size_] = null;
-          this.heap_[0].i = 0;
+          this.setIndex(0);
           this.SiftDown(0, downPath, downSwaps);
         }
-        t.i = -1;
-        this.timer_map_.delete(t.id);
         fired.push(t.id);
         events.push({
           id: t.id, when: t.when,
@@ -727,25 +732,25 @@
 
     SiftUp(i, path, swaps) {
       if (path) path.push(i);
-      const when = this.heap_[i].when;
       const tmp = this.heap_[i];
+      const when = tmp.when;
       while (i > 0) {
         const p = Math.floor((i - 1) / 4);
         if (when >= this.heap_[p].when) break;
         if (swaps) swaps.push([i, p]);
         this.heap_[i] = this.heap_[p];
-        this.heap_[i].i = i;
-        this.heap_[p] = tmp;
-        tmp.i = p;
+        this.setIndex(i);
         i = p;
         if (path) path.push(i);
       }
+      this.heap_[i] = tmp;
+      this.setIndex(i);
     }
 
     SiftDown(i, path, swaps) {
       if (path) path.push(i);
-      const when = this.heap_[i].when;
       const tmp = this.heap_[i];
+      const when = tmp.when;
       while (true) {
         let c = i * 4 + 1;
         let c3 = c + 2;
@@ -769,20 +774,28 @@
         if (w >= when) break;
         if (swaps) swaps.push([i, c]);
         this.heap_[i] = this.heap_[c];
-        this.heap_[i].i = i;
-        this.heap_[c] = tmp;
-        tmp.i = c;
+        this.setIndex(i);
         i = c;
         if (path) path.push(i);
       }
+      this.heap_[i] = tmp;
+      this.setIndex(i);
     }
 
+    // Teaching UI reset: also resets the id counter (unlike C++ Clear()).
     reset() {
       this.timer_id_ = 0;
       this.heap_ = [];
       this.heap_size_ = 0;
       this.timer_map_.clear();
       this.now_ = 0;
+    }
+
+    // Mirrors C++ Clear(): drop timers, keep timer_id_ so ids do not reuse.
+    Clear() {
+      this.heap_size_ = 0;
+      this.heap_ = [];
+      this.timer_map_.clear();
     }
 
     rootWhen() {
@@ -798,7 +811,7 @@
       title: 'HeapTimer 算法演示 · 4-ary min-heap timer',
       h1_accent: '算法演示',
       subtitle: '4-ary min-heap timer · 对应 esrrhs/heap_timer（仿 Golang 四叉堆定时器）',
-      note: '<strong>教学时间：</strong>本演示使用抽象时间单位（非真实毫秒）。 <code>Add(delay)</code> 写入 <code>when = now + delay</code>，再 <code>SiftUp</code>； <code>Update(now)</code> 在根节点 <code>when ≤ now</code> 时反复弹出根（换末尾到 0，再 <code>SiftDown</code>）； <code>Del(id)</code> 经 <code>timer_map_</code> 定位，末尾填洞后先 <code>SiftUp</code> 再 <code>SiftDown</code>。勾选<strong>逐步 Sift</strong>可逐次播放每一次上浮/下沉交换与删除填洞。父子：父 <code>(i−1)/4</code>，子 <code>i×4+1 .. i×4+4</code>。逻辑与 <code>heap_timer.h</code> 一致；真实代码用 <code>steady_clock</code>，且<strong>非线程安全</strong>。',
+      note: '<strong>教学时间：</strong>本演示使用抽象时间单位（非真实毫秒）。 <code>Add(delay)</code> 写入 <code>when = now + delay</code>，再 <code>SiftUp</code>； <code>Update(now)</code> 在根节点 <code>when ≤ now</code> 时反复弹出根（换末尾到 0，再 <code>SiftDown</code>）； <code>Del(id)</code> 经 <code>timer_map_</code>（id→下标）定位，末尾填洞后先 <code>SiftUp</code> 再 <code>SiftDown</code>。勾选<strong>逐步 Sift</strong>可逐次播放每一次上浮/下沉交换与删除填洞。父子：父 <code>(i−1)/4</code>，子 <code>i×4+1 .. i×4+4</code>。逻辑与 <code>heap_timer.h</code> 一致；真实代码用 <code>steady_clock</code>，且<strong>非线程安全</strong>。',
       st_next_id: '下次 ID',
       st_root_when: '根 when',
       viz_array: '数组视图 heap_[]（下标 = 堆索引 i）',
@@ -827,11 +840,11 @@
       btn_reset: '重置 Reset',
       card_log: '操作日志',
       walk_insert_title: '① 插入 / SiftUp',
-      walk_insert_body: 'Append 到 heap_[heap_size_]，沿父链 (i−1)/4 上浮，直到 when ≥ 父 when。写入 timer_map_。',
+      walk_insert_body: 'Append 到 heap_[heap_size_]，在 timer_map_ 写入 id→下标，沿父链 (i−1)/4 上浮并同步 map。',
       walk_update_title: '② Update / 弹根',
       walk_update_body: '根 when ≤ now 时弹出：末尾换到 0，SiftDown 选四子中最小者下沉；从 map 擦除并收集 id。',
       walk_delete_title: '③ 删除 + Sift',
-      walk_delete_body: '按 id 查 map，i=-1；末尾填洞后对该下标先 SiftUp 再 SiftDown（与 C++ 相同）。',
+      walk_delete_body: '按 id 查 map 得到下标并擦除；末尾填洞后对该下标先 SiftUp 再 SiftDown（与 C++ 相同）。',
       walk_why_title: '④ 为何四叉',
       walk_why_body: '比二叉堆更浅：n 个节点高度约 log₄ n。SiftDown 每次比较最多 4 子，缓存友好，适合大量定时器。',
       footer: '源码：<a href="../heap_timer.h">heap_timer.h</a> · 打开本页：克隆仓库后用浏览器打开 <code>docs/heap_timer_demo.html</code>（无需构建）',
@@ -867,7 +880,7 @@
       title: 'HeapTimer Algorithm Demo · 4-ary min-heap timer',
       h1_accent: 'Algorithm Demo',
       subtitle: '4-ary min-heap timer · matches esrrhs/heap_timer (Golang-style 4-ary heap timer)',
-      note: '<strong>Teaching time:</strong> this demo uses abstract time units (not real milliseconds). <code>Add(delay)</code> writes <code>when = now + delay</code>, then <code>SiftUp</code>; <code>Update(now)</code> repeatedly pops the root while <code>when ≤ now</code> (swap last into 0, then <code>SiftDown</code>); <code>Del(id)</code> looks up <code>timer_map_</code>, fills the hole with the last entry, then <code>SiftUp</code> then <code>SiftDown</code>. Enable <strong>Step sift</strong> to play each SiftUp/SiftDown swap and delete hole-fill one step at a time. Parent/children: parent <code>(i−1)/4</code>, children <code>i×4+1 .. i×4+4</code>. Logic matches <code>heap_timer.h</code>; real code uses <code>steady_clock</code> and is <strong>not thread-safe</strong>.',
+      note: '<strong>Teaching time:</strong> this demo uses abstract time units (not real milliseconds). <code>Add(delay)</code> writes <code>when = now + delay</code>, then <code>SiftUp</code>; <code>Update(now)</code> repeatedly pops the root while <code>when ≤ now</code> (swap last into 0, then <code>SiftDown</code>); <code>Del(id)</code> looks up <code>timer_map_</code> (id→index), fills the hole with the last entry, then <code>SiftUp</code> then <code>SiftDown</code>. Enable <strong>Step sift</strong> to play each SiftUp/SiftDown swap and delete hole-fill one step at a time. Parent/children: parent <code>(i−1)/4</code>, children <code>i×4+1 .. i×4+4</code>. Logic matches <code>heap_timer.h</code>; real code uses <code>steady_clock</code> and is <strong>not thread-safe</strong>.',
       st_next_id: 'next ID',
       st_root_when: 'root when',
       viz_array: 'Array view heap_[] (index = heap index i)',
@@ -896,11 +909,11 @@
       btn_reset: 'Reset',
       card_log: 'Operation log',
       walk_insert_title: '① Insert / SiftUp',
-      walk_insert_body: 'Append at heap_[heap_size_], sift up along parents (i−1)/4 until when ≥ parent when. Write timer_map_.',
+      walk_insert_body: 'Append at heap_[heap_size_], store id→index in timer_map_, sift up along parents (i−1)/4 and keep the map in sync.',
       walk_update_title: '② Update / pop root',
       walk_update_body: 'While root when ≤ now: swap last into 0, SiftDown picking the min of up to 4 children; erase from map and collect id.',
       walk_delete_title: '③ Delete + Sift',
-      walk_delete_body: 'Lookup id in map, set i=-1; fill hole with last, then SiftUp then SiftDown on that index (same as C++).',
+      walk_delete_body: 'Lookup id→index in map and erase; fill hole with last, then SiftUp then SiftDown on that index (same as C++).',
       walk_why_title: '④ Why 4-ary',
       walk_why_body: 'Shallower than a binary heap: height ≈ log₄ n. SiftDown compares up to 4 children — cache-friendly for many timers.',
       footer: 'Source: <a href="../heap_timer.h">heap_timer.h</a> · Open locally: <code>docs/heap_timer_demo.html</code> in a browser (no build)',
@@ -1114,9 +1127,9 @@
     const ta = ht.heap_[a];
     const tb = ht.heap_[b];
     ht.heap_[a] = tb;
-    if (tb) tb.i = a;
     ht.heap_[b] = ta;
-    if (ta) ta.i = b;
+    if (tb) ht.setIndex(a);
+    if (ta) ht.setIndex(b);
   }
 
   function cloneState() {
@@ -1146,9 +1159,9 @@
         ht.heap_[i] = null;
         continue;
       }
-      const n = { when: src.when, id: src.id, i: src.i };
+      const n = { when: src.when, id: src.id, i: i };
       ht.heap_[i] = n;
-      ht.timer_map_.set(n.id, n);
+      ht.timer_map_.set(n.id, i);
     }
     selectedId = snap.selectedId;
   }
@@ -1203,7 +1216,7 @@
     ht.heap_[ht.heap_size_] = node;
     ht.heap_size_++;
     ht.timer_id_ = Math.max(ht.timer_id_, res.id);
-    ht.timer_map_.set(node.id, node);
+    ht.timer_map_.set(node.id, node.i);
     log(t('tag_sift_up'), t('log_step_append', { start: res.start }), 'tag-sift');
     render({ insertIdx: res.start, inserting: true });
     await sleep(280);
@@ -1253,7 +1266,6 @@
       await sleep(260);
       ht.heap_size_--;
       ht.timer_map_.delete(ev.id);
-      if (root) root.i = -1;
       if (ht.heap_size_ === 0) {
         ht.heap_[0] = null;
         render();
@@ -1263,7 +1275,7 @@
       const moved = ht.heap_[ht.heap_size_];
       ht.heap_[0] = moved;
       ht.heap_[ht.heap_size_] = null;
-      if (moved) moved.i = 0;
+      if (moved) ht.setIndex(0);
       if (ev.fillFrom >= 0) {
         log(t('tag_sift_down'), t('log_fill_hole', { from: ev.fillFrom, hole: 0 }), 'tag-sift');
       }
@@ -1308,12 +1320,10 @@
 
     // Replay delete: highlight hole, fill from last, then each sift swap.
     restoreState(before);
-    const node = ht.timer_map_.get(id);
-    const hole = node ? node.i : res.hole;
+    const hole = ht.timer_map_.has(id) ? ht.timer_map_.get(id) : res.hole;
     render({ deleteIdx: hole });
     await sleep(280);
     ht.timer_map_.delete(id);
-    if (node) node.i = -1;
     ht.heap_size_--;
     if (hole === ht.heap_size_) {
       ht.heap_[hole] = null;
@@ -1324,7 +1334,7 @@
     const moved = ht.heap_[ht.heap_size_];
     ht.heap_[hole] = moved;
     ht.heap_[ht.heap_size_] = null;
-    if (moved) moved.i = hole;
+    if (moved) ht.setIndex(hole);
     log(t('tag_delete'), t('log_fill_hole', { from: res.fillFrom, hole: hole }), 'tag-delete');
     render({ deleteIdx: hole, siftPath: [hole] });
     await sleep(280);
@@ -1389,8 +1399,8 @@
       // Prefer a non-root if possible
       let delId = ids[ids.length - 1];
       for (const id of ids) {
-        const tNode = ht.timer_map_.get(id);
-        if (tNode && tNode.i !== 0) { delId = id; break; }
+        const idx = ht.timer_map_.get(id);
+        if (idx !== undefined && idx !== 0) { delId = id; break; }
       }
       await doDelete(delId, true);
       await sleep(400);
